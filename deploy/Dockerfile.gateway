@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1
+# safeLLm Gateway Image — Statik, sıfır bağımlılıklı, shell'siz (FROM scratch) Zero-Egress API Gateway
+
+FROM golang:1.23-bookworm AS builder
+WORKDIR /src
+
+COPY go.mod ./
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+    go build -trimpath -ldflags="-s -w" -o /out/safellm ./cmd/safellm
+
+# Minimal final image: shell (/bin/sh), curl, wget veya OS kütüphanesi YOKTUR (~7 MB).
+# UID/GID 65532 (nonroot) llama-engine konteyneri ile aynı kullanıcıdır; ortak 0600 Unix soketini paylaşır.
+FROM scratch
+COPY --from=builder /out/safellm /safellm
+
+USER 65532:65532
+ENTRYPOINT ["/safellm"]

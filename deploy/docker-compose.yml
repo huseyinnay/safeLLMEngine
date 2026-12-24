@@ -1,0 +1,75 @@
+# safeLLm Multi-Container Zero-Egress (Sıfır Dış Ağ) Yapılandırması
+# Hem llama-engine hem safellm-gateway network_mode: none ile çalışır.
+# İki konteyner yalnızca RAM tabanlı (tmpfs) özel 0600 Unix Domain Socket üzerinden haberleşir.
+#
+# Otomatik NVIDIA CUDA -> CPU seçimiyle başlatmak için:
+#   ./deploy/up.sh
+
+services:
+  llama-engine:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.engine
+      args:
+        COMPUTE_BACKEND: "${COMPUTE_BACKEND:-cpu}"
+    image: "safellm-engine:${COMPUTE_BACKEND:-cpu}"
+    container_name: safellm-engine
+    user: "${SAFELLM_UID:-65532}:${SAFELLM_GID:-65532}"
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      MODEL_PATH: "/models/${MODEL_FILE:-qwen2.5-0.5b-instruct-q4_k_m.gguf}"
+      ENGINE_SOCKET: "/run/safellm-engine/engine.sock"
+      CTX_SIZE: "${CTX_SIZE:-4096}"
+    volumes:
+      - ../models:/models:ro
+      - engine_sock:/run/safellm-engine
+    restart: unless-stopped
+
+  safellm-gateway:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.gateway
+    image: safellm-gateway:latest
+    container_name: safellm-gateway
+    user: "${SAFELLM_UID:-65532}:${SAFELLM_GID:-65532}"
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - llama-engine
+    secrets:
+      - api_token
+    volumes:
+      - ../models:/models:ro
+      - engine_sock:/run/safellm-engine
+      - ../run/api:/run/safellm-api
+    command:
+      - serve
+      - --require-airgap
+      - --allowed-dir=/models
+      - --model=/models/${MODEL_FILE:-qwen2.5-0.5b-instruct-q4_k_m.gguf}
+      - --engine-socket=/run/safellm-engine/engine.sock
+      - --api-token-file=/run/secrets/api_token
+      - --listen=unix:///run/safellm-api/api.sock
+    restart: unless-stopped
+
+secrets:
+  api_token:
+    file: ./api.token
+
+volumes:
+  # İki konteyner arasındaki engine.sock asla diske yazılmaz; tamamen RAM (tmpfs) üzerindedir.
+  engine_sock:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=16m,uid=${SAFELLM_UID:-65532},gid=${SAFELLM_GID:-65532},mode=0700"

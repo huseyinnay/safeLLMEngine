@@ -9,5 +9,6 @@ models/
 # Gizli anahtarlar, token dosyaları ve çalışma zamanı Unix soketleri
 *.token
 *.sock
+run/
 .env
 .env.*

@@ -1,0 +1,17 @@
+# NVIDIA CUDA GPU ek yapılandırması (deploy/up.sh tarafından NVIDIA CUDA varsa otomatik eklenir).
+# Manuel kullanım:
+#   COMPUTE_BACKEND=cuda docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.gpu.yml up -d --build
+
+services:
+  llama-engine:
+    build:
+      args:
+        COMPUTE_BACKEND: cuda
+    image: safellm-engine:cuda
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

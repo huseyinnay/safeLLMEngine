@@ -153,12 +153,13 @@ func runServe(args []string, apiTokenEnv, credsDir string) error {
 
 	listenAddr := fs.String("listen", "unix:///tmp/safellm/api.sock", "Sadece unix:///yol.sock veya 127.0.0.1:<port>")
 	apiTokenFile := fs.String("api-token-file", "", "0600/0400 izinli gizli Bearer token dosyası (önerilen)")
-	llamaBin := fs.String("llama-bin", "llama-server", "Yerel llama-server çalıştırılabilir dosya yolu")
+	engineSocket := fs.String("engine-socket", "", "Sidecar/multi-container modu: harici llama-engine Unix soket yolu (ör. /run/safellm-engine/engine.sock)")
+	llamaBin := fs.String("llama-bin", "llama-server", "Tek-makine modu: yerel llama-server çalıştırılabilir dosya yolu")
 	llamaSHA := fs.String("llama-sha256", "", "llama-server binary dosyası için beklenen SHA-256 özeti")
 	runtimeDir := fs.String("runtime-dir", "/tmp/safellm/engine", "Motor Unix soketi için 0700 izinli özel çalışma dizini")
 
 	ctxSize := fs.Int("ctx-size", 4096, "Model bağlam (context) penceresi boyutu")
-	gpuLayers := fs.Int("gpu-layers", 0, "GPU'ya yüklenecek katman sayısı (-ngl)")
+	gpuLayers := fs.Int("gpu-layers", -1, "GPU katman sayısı (-1 = önce NVIDIA CUDA varsa tümü, yoksa CPU)")
 	threads := fs.Int("threads", 0, "CPU iş parçacığı sayısı (0 = otomatik)")
 	maxReqMB := fs.Int64("max-request-mb", 4, "Maksimum istek gövdesi boyutu (MiB)")
 	startupTimeout := fs.Duration("startup-timeout", 90*time.Second, "Model yükleme zaman aşımı")
@@ -222,37 +223,68 @@ func runServe(args []string, apiTokenEnv, credsDir string) error {
 		return err
 	}
 
-	// 4. Start isolated llama.cpp supervisor bound to private 0600 AF_UNIX socket.
-	sup, err := engine.NewSupervisor(engine.Config{
-		BinaryPath:      *llamaBin,
-		BinarySHA256:    *llamaSHA,
-		Model:           modelInfo,
-		RuntimeDir:      *runtimeDir,
-		ContextSize:     *ctxSize,
-		GPULayers:       *gpuLayers,
-		Threads:         *threads,
-		StartupTimeout:  *startupTimeout,
-		AllowUnisolated: *allowUnisolated,
-	})
-	if err != nil {
-		return err
-	}
-
+	// 4. Connect to sidecar engine container OR spawn isolated local llama-server.
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 
 	fmt.Fprintf(os.Stderr, "[safeLLm] GGUF doğrulandı: mimari=%s versiyon=v%d tensör=%d\n",
 		modelInfo.Architecture, modelInfo.Version, modelInfo.TensorCount)
-	fmt.Fprintf(os.Stderr, "[safeLLm] İzole çıkarım motoru başlatılıyor...\n")
 
-	if err := sup.Start(ctx); err != nil {
-		return err
+	var engClient server.EngineClient
+	var stopEngine func() error = func() error { return nil }
+
+	if *engineSocket != "" {
+		extClient, err := engine.NewExternalClient(engine.ExternalConfig{
+			SocketPath:     *engineSocket,
+			StartupTimeout: *startupTimeout,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "[safeLLm] Sidecar motor soketi bekleniyor (%s)...\n", *engineSocket)
+		if err := extClient.WaitReady(ctx); err != nil {
+			return err
+		}
+		engClient = extClient
+	} else {
+		resolvedGPULayers := *gpuLayers
+		if resolvedGPULayers < 0 {
+			if engine.DetectNVIDIACUDA() {
+				resolvedGPULayers = 999
+				fmt.Fprintf(os.Stderr, "[safeLLm] Donanım: NVIDIA CUDA algılandı (--gpu-layers=999)\n")
+			} else {
+				resolvedGPULayers = 0
+				fmt.Fprintf(os.Stderr, "[safeLLm] Donanım: NVIDIA CUDA bulunamadı, CPU moduna geçiliyor (--gpu-layers=0)\n")
+			}
+		}
+
+		sup, err := engine.NewSupervisor(engine.Config{
+			BinaryPath:      *llamaBin,
+			BinarySHA256:    *llamaSHA,
+			Model:           modelInfo,
+			RuntimeDir:      *runtimeDir,
+			ContextSize:     *ctxSize,
+			GPULayers:       resolvedGPULayers,
+			Threads:         *threads,
+			StartupTimeout:  *startupTimeout,
+			AllowUnisolated: *allowUnisolated,
+		})
+		if err != nil {
+			return err
+		}
+
+		fmt.Fprintf(os.Stderr, "[safeLLm] İzole çıkarım motoru başlatılıyor...\n")
+		if err := sup.Start(ctx); err != nil {
+			return err
+		}
+		engClient = sup
+		stopEngine = sup.Stop
 	}
 	defer func() {
-		_ = sup.Stop()
+		_ = stopEngine()
 	}()
 
-	// Lock PR_SET_DUMPABLE=0 and PR_SET_NO_NEW_PRIVS=1 right after isolated engine spawn,
+	// Lock PR_SET_DUMPABLE=0 and PR_SET_NO_NEW_PRIVS=1 right after isolated engine setup,
 	// strictly before the API server accepts any prompt traffic.
 	if err := netguard.LockProcessDumpable(); err != nil {
 		return fmt.Errorf("bellek ptrace kilidi uygulanamadı: %w", err)
@@ -260,7 +292,7 @@ func runServe(args []string, apiTokenEnv, credsDir string) error {
 
 	apiSrv, err := server.New(server.Config{
 		Endpoint:       endpoint,
-		Engine:         sup,
+		Engine:         engClient,
 		Model:          modelInfo,
 		APIToken:       resolvedToken,
 		MaxRequestSize: (*maxReqMB) * 1024 * 1024,
@@ -276,7 +308,7 @@ func runServe(args []string, apiTokenEnv, credsDir string) error {
 
 	// Log ONLY startup metadata — zero prompts or requests are ever logged.
 	fmt.Fprintf(os.Stderr, "[safeLLm] HAZIR | izolasyon=%s | dinleme=%s://%s | prompt-kaydı=KAPALI\n",
-		sup.IsolationMode(), endpoint.Network, endpoint.Address)
+		engClient.IsolationMode(), endpoint.Network, endpoint.Address)
 
 	select {
 	case <-ctx.Done():
@@ -284,7 +316,7 @@ func runServe(args []string, apiTokenEnv, credsDir string) error {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = apiSrv.Shutdown(shutCtx)
-		return sup.Stop()
+		return stopEngine()
 	case srvErr := <-errCh:
 		return srvErr
 	}

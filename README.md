@@ -80,7 +80,25 @@ curl --unix-socket /tmp/safellm/api.sock \
 
 ---
 
-## Üretim Ortamı (Cloud VM) Tam İzolasyon Seçenekleri
+## Üretim Ortamı (Cloud VM / Multi-Container / Kubernetes)
 
-- **Systemd (`deploy/safellm.service`)**: `PrivateNetwork=yes` ve `RestrictAddressFamilies=AF_UNIX` sayesinde işletim sistemi çekirdeği servisin TCP/UDP soketi oluşturmasını bile yasaklar; buna rağmen aynı sunucudaki kendi backend servisiniz `/run/safellm/api.sock` üzerinden LLM'i çağırabilir.
-- **Docker (`deploy/Dockerfile`)**: `LLAMA_CURL=OFF` ile derlenmiş `llama-server` içerir ve `--network=none --read-only` bayraklarıyla tamamen ağsız konteynerde çalışır.
+### 1. Multi-Container (Docker Compose — Önce NVIDIA CUDA, Yoksa CPU)
+`safellm-gateway` ([Dockerfile.gateway](deploy/Dockerfile.gateway) — shell'siz `FROM scratch`, ~7 MB) ve `llama-engine` ([Dockerfile.engine](deploy/Dockerfile.engine) — `LLAMA_CURL=OFF`) iki ayrı konteyner olarak çalışır:
+- Her iki konteyner de **`network_mode: none`** (sıfır ağ kartı) ve **`read_only: true`** ile başlatılır.
+- Aralarındaki iletişim tamamen RAM üzerindeki (`tmpfs`) `0600` izinli Unix Domain Socket (`engine.sock`) üzerinden yapılır.
+- Aynı iki imaj, Kubernetes'e geçildiğinde hiç kod değiştirmeden **Sidecar Pod** (`emptyDir: { medium: Memory }` + `NetworkPolicy egress: []`) olarak ölçeklenir.
+
+Otomatik NVIDIA CUDA → CPU algılaması ile başlatma:
+```bash
+./deploy/up.sh
+```
+
+Başladıktan sonra test:
+```bash
+curl --unix-socket ./run/api/api.sock \
+  -H "Authorization: Bearer $(cat ./deploy/api.token)" \
+  http://localhost/v1/health
+```
+
+### 2. Tek Sunucuda Systemd (`deploy/safellm.service`)
+`PrivateNetwork=yes` ve `RestrictAddressFamilies=AF_UNIX` sayesinde işletim sistemi çekirdeği servisin TCP/UDP soketi oluşturmasını bile yasaklar; buna rağmen aynı sunucudaki kendi backend servisiniz `/run/safellm/api.sock` üzerinden LLM'i çağırabilir.

@@ -1,0 +1,66 @@
+# syntax=docker/dockerfile:1
+# llama-engine Image — Ağsız (LLAMA_CURL=OFF) llama-server çıkarım motoru
+#
+# Derleme seçenekleri:
+#   NVIDIA CUDA + CPU fallback (varsayılan):
+#     docker build -f deploy/Dockerfile.engine -t safellm-engine:cuda .
+#   Sadece CPU (CUDA Toolkit olmadan daha hafif imaj):
+#     docker build -f deploy/Dockerfile.engine --build-arg COMPUTE_BACKEND=cpu -t safellm-engine:cpu .
+
+ARG COMPUTE_BACKEND=cuda
+ARG LLAMA_CPP_REF=master
+
+# ==================== 1A. NVIDIA CUDA BUILDER ====================
+FROM nvidia/cuda:12.6.3-devel-ubuntu24.04 AS builder-cuda
+ARG LLAMA_CPP_REF
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake git ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+RUN git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/llama.cpp.git . && \
+    cmake -B build \
+      -DGGML_CUDA=ON \
+      -DLLAMA_CURL=OFF \
+      -DBUILD_SHARED_LIBS=OFF \
+      -DCMAKE_BUILD_TYPE=Release && \
+    cmake --build build --target llama-server -j"$(nproc)"
+
+# ==================== 1B. CPU-ONLY BUILDER ====================
+FROM debian:bookworm-slim AS builder-cpu
+ARG LLAMA_CPP_REF
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake git ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+RUN git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/llama.cpp.git . && \
+    cmake -B build \
+      -DGGML_CUDA=OFF \
+      -DLLAMA_CURL=OFF \
+      -DBUILD_SHARED_LIBS=OFF \
+      -DCMAKE_BUILD_TYPE=Release && \
+    cmake --build build --target llama-server -j"$(nproc)"
+
+FROM builder-${COMPUTE_BACKEND} AS builder
+
+# ==================== 2A. NVIDIA CUDA RUNTIME ====================
+FROM nvidia/cuda:12.6.3-runtime-ubuntu24.04 AS runtime-cuda
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && \
+    rm -rf /var/lib/apt/lists/*
+
+# ==================== 2B. CPU-ONLY RUNTIME ====================
+FROM debian:bookworm-slim AS runtime-cpu
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && \
+    rm -rf /var/lib/apt/lists/*
+
+# ==================== 3. FINAL HARDENED ENGINE IMAGE ====================
+FROM runtime-${COMPUTE_BACKEND} AS final
+RUN mkdir -p /models /run/safellm-engine && \
+    chown -R 65532:65532 /run/safellm-engine && \
+    chmod 0700 /run/safellm-engine
+
+COPY --from=builder /build/build/bin/llama-server /usr/local/bin/llama-server
+COPY deploy/engine-entrypoint.sh /usr/local/bin/engine-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/llama-server /usr/local/bin/engine-entrypoint.sh
+
+USER 65532:65532
+WORKDIR /run/safellm-engine
+
+ENTRYPOINT ["/usr/local/bin/engine-entrypoint.sh"]
