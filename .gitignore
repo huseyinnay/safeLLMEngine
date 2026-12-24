@@ -1,0 +1,13 @@
+# Derlenen binary
+/safellm
+
+# İndirilen büyük LLM model dosyaları (asla git'e eklenmemeli)
+models/
+*.gguf
+*.safetensors
+
+# Gizli anahtarlar, token dosyaları ve çalışma zamanı Unix soketleri
+*.token
+*.sock
+.env
+.env.*

@@ -1,0 +1,46 @@
+[Unit]
+Description=safeLLm Zero-Egress Local GGUF Inference Service
+After=local-fs.target
+
+[Service]
+Type=simple
+User=safellm
+Group=safellm
+UMask=0077
+
+# === SIFIR DIŞ AĞ (ZERO-EGRESS) İŞLETİM SİSTEMİ KİLİDİ ===
+# Servisi tamamen boş bir Linux ağ namespace'ine hapseder (eth0 görünmez, internet/VPC erişimi imkansızdır).
+# Aynı sunucudaki kendi uygulamanız /run/safellm/api.sock Unix soketi üzerinden erişmeye devam edebilir!
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+
+# === BELLEK VE DOSYA SİSTEMİ GİZLİLİK KİLİTLERİ ===
+DumpCore=no
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=no
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+
+RuntimeDirectory=safellm
+RuntimeDirectoryMode=0700
+ReadOnlyPaths=/srv/llm-models
+
+ExecStart=/usr/local/bin/safellm serve \
+  --require-airgap \
+  --allowed-dir /srv/llm-models \
+  --model /srv/llm-models/model.gguf \
+  --llama-bin /usr/local/bin/llama-server \
+  --runtime-dir /run/safellm/engine \
+  --listen unix:///run/safellm/api.sock
+
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target
