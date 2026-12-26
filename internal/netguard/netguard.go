@@ -28,7 +28,7 @@ var BlockedEnvPrefixes = []string{
 	"HF_TOKEN", "HUGGING_FACE", "HF_HUB",
 	"OPENAI_", "ANTHROPIC_", "GEMINI_",
 	"AWS_", "GOOGLE_APPLICATION_CREDENTIALS", "AZURE_",
-	"OTEL_", "SENTRY_", "TELEMETRY", " DO_NOT_TRACK",
+	"OTEL_", "SENTRY_", "TELEMETRY", "DO_NOT_TRACK",
 	"CURL_", "SSL_CERT_",
 }
 

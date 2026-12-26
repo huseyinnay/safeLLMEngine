@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -86,8 +87,8 @@ func New(cfg Config) (*Server, error) {
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
-		// Discard internal net/http error logs so malformed payloads never leak prompt text to stderr.
-		ErrorLog: nil,
+		// Truly discard internal net/http error logs so malformed payloads never leak prompt text to stderr.
+		ErrorLog: log.New(io.Discard, "", 0),
 	}
 	return s, nil
 }
@@ -282,7 +283,7 @@ func (s *Server) makeProxyHandler(upstreamPath string) http.HandlerFunc {
 		flusher, canFlush := w.(http.Flusher)
 		isStream := strings.Contains(ct, "text/event-stream")
 		if !isStream {
-			respBody, readErr := io.ReadAll(resp.Body)
+			respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
 			if readErr != nil {
 				return
 			}

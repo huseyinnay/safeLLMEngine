@@ -22,7 +22,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      MODEL_PATH: "/models/${MODEL_FILE:-qwen2.5-0.5b-instruct-q4_k_m.gguf}"
+      MODEL_PATH: "/models/${MODEL_FILE:-qwen2.5-7b-instruct-q4_k_m.gguf}"
       ENGINE_SOCKET: "/run/safellm-engine/engine.sock"
       CTX_SIZE: "${CTX_SIZE:-4096}"
     volumes:
@@ -55,7 +55,7 @@ services:
       - serve
       - --require-airgap
       - --allowed-dir=/models
-      - --model=/models/${MODEL_FILE:-qwen2.5-0.5b-instruct-q4_k_m.gguf}
+      - --model=/models/${MODEL_FILE:-qwen2.5-7b-instruct-q4_k_m.gguf}
       - --engine-socket=/run/safellm-engine/engine.sock
       - --api-token-file=/run/secrets/api_token
       - --listen=unix:///run/safellm-api/api.sock
