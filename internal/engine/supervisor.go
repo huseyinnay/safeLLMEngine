@@ -31,7 +31,8 @@ type Config struct {
 	Model           *gguf.ModelInfo
 	RuntimeDir      string
 	ContextSize     int
-	GPULayers       int
+	GPULayers       int // >=0 explicit layer count; <0 auto VRAM budget mode
+	VRAMMaxPercent  int // Max GPU VRAM % before spilling to RAM (default 90)
 	Threads         int
 	StartupTimeout  time.Duration
 	AllowUnisolated bool // Fail-closed when false (default): requires netns or air-gapped host
@@ -136,14 +137,32 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	}
 	s.isolationMode = mode
 
+	nglArg := strconv.Itoa(s.cfg.GPULayers)
+	var fitArgs []string
+	if s.cfg.GPULayers < 0 {
+		if totMiB, freeMiB, ok := QueryNVIDIAMemoryMiB(); ok {
+			plan := PlanVRAMAllocation(s.cfg.Model.SizeBytes, s.cfg.ContextSize, totMiB, freeMiB, s.cfg.VRAMMaxPercent)
+			nglArg = plan.NGPULayersArg
+			if plan.FitEnabled {
+				fitArgs = []string{"--fit", "on", "--fit-target", strconv.FormatInt(plan.FitTargetMiB, 10)}
+			} else {
+				fitArgs = []string{"--fit", "off"}
+			}
+		} else {
+			nglArg = "auto"
+			fitArgs = []string{"--fit", "on", "--fit-target", "1024"}
+		}
+	}
+
 	args := []string{
 		"--model", s.cfg.Model.Path,
 		"--host", s.socketPath,
 		"--ctx-size", strconv.Itoa(s.cfg.ContextSize),
-		"--n-gpu-layers", strconv.Itoa(s.cfg.GPULayers),
+		"--n-gpu-layers", nglArg,
 		"--no-webui",
 		"--log-disable", // Never log prompts or completions inside llama-server
 	}
+	args = append(args, fitArgs...)
 	if s.cfg.Threads > 0 {
 		args = append(args, "--threads", strconv.Itoa(s.cfg.Threads))
 	}

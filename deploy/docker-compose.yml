@@ -25,6 +25,7 @@ services:
       MODEL_PATH: "/models/${MODEL_FILE:-qwen2.5-7b-instruct-q4_k_m.gguf}"
       ENGINE_SOCKET: "/run/safellm-engine/engine.sock"
       CTX_SIZE: "${CTX_SIZE:-4096}"
+      VRAM_MAX_PERCENT: "${VRAM_MAX_PERCENT:-90}"
     volumes:
       - ../models:/models:ro
       - engine_sock:/run/safellm-engine

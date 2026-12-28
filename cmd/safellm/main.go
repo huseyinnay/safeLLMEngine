@@ -159,7 +159,8 @@ func runServe(args []string, apiTokenEnv, credsDir string) error {
 	runtimeDir := fs.String("runtime-dir", "/tmp/safellm/engine", "Motor Unix soketi için 0700 izinli özel çalışma dizini")
 
 	ctxSize := fs.Int("ctx-size", 4096, "Model bağlam (context) penceresi boyutu")
-	gpuLayers := fs.Int("gpu-layers", -1, "GPU katman sayısı (-1 = önce NVIDIA CUDA varsa tümü, yoksa CPU)")
+	gpuLayers := fs.Int("gpu-layers", -1, "GPU katman sayısı (-1 = otomatik %90 VRAM bütçesi + kalanı RAM)")
+	vramMaxPct := fs.Int("vram-max-percent", engine.DefaultVRAMMaxPercent, "Maksimum GPU VRAM kullanım yüzdesi (aşarsa kalanı sistem RAM'ine taşınır)")
 	threads := fs.Int("threads", 0, "CPU iş parçacığı sayısı (0 = otomatik)")
 	maxReqMB := fs.Int64("max-request-mb", 4, "Maksimum istek gövdesi boyutu (MiB)")
 	startupTimeout := fs.Duration("startup-timeout", 90*time.Second, "Model yükleme zaman aşımı")
@@ -250,8 +251,12 @@ func runServe(args []string, apiTokenEnv, credsDir string) error {
 		resolvedGPULayers := *gpuLayers
 		if resolvedGPULayers < 0 {
 			if engine.DetectNVIDIACUDA() {
-				resolvedGPULayers = 999
-				fmt.Fprintf(os.Stderr, "[safeLLm] Donanım: NVIDIA CUDA algılandı (--gpu-layers=999)\n")
+				if totMiB, freeMiB, ok := engine.QueryNVIDIAMemoryMiB(); ok {
+					plan := engine.PlanVRAMAllocation(modelInfo.SizeBytes, *ctxSize, totMiB, freeMiB, *vramMaxPct)
+					fmt.Fprintf(os.Stderr, "[safeLLm] Donanım: NVIDIA CUDA | %s\n", plan.Summary)
+				} else {
+					fmt.Fprintf(os.Stderr, "[safeLLm] Donanım: NVIDIA CUDA algılandı (otomatik VRAM koruma aktif)\n")
+				}
 			} else {
 				resolvedGPULayers = 0
 				fmt.Fprintf(os.Stderr, "[safeLLm] Donanım: NVIDIA CUDA bulunamadı, CPU moduna geçiliyor (--gpu-layers=0)\n")
@@ -265,6 +270,7 @@ func runServe(args []string, apiTokenEnv, credsDir string) error {
 			RuntimeDir:      *runtimeDir,
 			ContextSize:     *ctxSize,
 			GPULayers:       resolvedGPULayers,
+			VRAMMaxPercent:  *vramMaxPct,
 			Threads:         *threads,
 			StartupTimeout:  *startupTimeout,
 			AllowUnisolated: *allowUnisolated,
