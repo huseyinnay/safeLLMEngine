@@ -1,5 +1,5 @@
 [Unit]
-Description=safeLLm Zero-Egress Local GGUF Inference Service
+Description=safeLLMEngine Zero-Egress Local GGUF Inference Service
 After=local-fs.target
 
 [Service]

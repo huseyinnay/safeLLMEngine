@@ -59,7 +59,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintf(os.Stderr, `safeLLm - Zero-Egress (Sıfır Dış Ağ) Yerel GGUF Çalıştırma Servisi
+	fmt.Fprintf(os.Stderr, `safeLLMEngine - Zero-Egress (Sıfır Dış Ağ) Yerel GGUF Çalıştırma Servisi
 
 Kullanım:
   safellm inspect --model <model.gguf> [--sha256 <beklenen-hash>]
@@ -228,7 +228,7 @@ func runServe(args []string, apiTokenEnv, credsDir string) error {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 
-	fmt.Fprintf(os.Stderr, "[safeLLm] GGUF doğrulandı: mimari=%s versiyon=v%d tensör=%d\n",
+	fmt.Fprintf(os.Stderr, "[safeLLMEngine] GGUF doğrulandı: mimari=%s versiyon=v%d tensör=%d\n",
 		modelInfo.Architecture, modelInfo.Version, modelInfo.TensorCount)
 
 	var engClient server.EngineClient
@@ -242,7 +242,7 @@ func runServe(args []string, apiTokenEnv, credsDir string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "[safeLLm] Sidecar motor soketi bekleniyor (%s)...\n", *engineSocket)
+		fmt.Fprintf(os.Stderr, "[safeLLMEngine] Sidecar motor soketi bekleniyor (%s)...\n", *engineSocket)
 		if err := extClient.WaitReady(ctx); err != nil {
 			return err
 		}
@@ -253,13 +253,13 @@ func runServe(args []string, apiTokenEnv, credsDir string) error {
 			if engine.DetectNVIDIACUDA() {
 				if totMiB, freeMiB, ok := engine.QueryNVIDIAMemoryMiB(); ok {
 					plan := engine.PlanVRAMAllocation(modelInfo.SizeBytes, *ctxSize, totMiB, freeMiB, *vramMaxPct)
-					fmt.Fprintf(os.Stderr, "[safeLLm] Donanım: NVIDIA CUDA | %s\n", plan.Summary)
+					fmt.Fprintf(os.Stderr, "[safeLLMEngine] Donanım: NVIDIA CUDA | %s\n", plan.Summary)
 				} else {
-					fmt.Fprintf(os.Stderr, "[safeLLm] Donanım: NVIDIA CUDA algılandı (otomatik VRAM koruma aktif)\n")
+					fmt.Fprintf(os.Stderr, "[safeLLMEngine] Donanım: NVIDIA CUDA algılandı (otomatik VRAM koruma aktif)\n")
 				}
 			} else {
 				resolvedGPULayers = 0
-				fmt.Fprintf(os.Stderr, "[safeLLm] Donanım: NVIDIA CUDA bulunamadı, CPU moduna geçiliyor (--gpu-layers=0)\n")
+				fmt.Fprintf(os.Stderr, "[safeLLMEngine] Donanım: NVIDIA CUDA bulunamadı, CPU moduna geçiliyor (--gpu-layers=0)\n")
 			}
 		}
 
@@ -279,7 +279,7 @@ func runServe(args []string, apiTokenEnv, credsDir string) error {
 			return err
 		}
 
-		fmt.Fprintf(os.Stderr, "[safeLLm] İzole çıkarım motoru başlatılıyor...\n")
+		fmt.Fprintf(os.Stderr, "[safeLLMEngine] İzole çıkarım motoru başlatılıyor...\n")
 		if err := sup.Start(ctx); err != nil {
 			return err
 		}
@@ -313,12 +313,12 @@ func runServe(args []string, apiTokenEnv, credsDir string) error {
 	}()
 
 	// Log ONLY startup metadata — zero prompts or requests are ever logged.
-	fmt.Fprintf(os.Stderr, "[safeLLm] HAZIR | izolasyon=%s | dinleme=%s://%s | prompt-kaydı=KAPALI\n",
+	fmt.Fprintf(os.Stderr, "[safeLLMEngine] HAZIR | izolasyon=%s | dinleme=%s://%s | prompt-kaydı=KAPALI\n",
 		engClient.IsolationMode(), endpoint.Network, endpoint.Address)
 
 	select {
 	case <-ctx.Done():
-		fmt.Fprintf(os.Stderr, "\n[safeLLm] Güvenli kapatma başlatıldı, soketler temizleniyor...\n")
+		fmt.Fprintf(os.Stderr, "\n[safeLLMEngine] Güvenli kapatma başlatıldı, soketler temizleniyor...\n")
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = apiSrv.Shutdown(shutCtx)

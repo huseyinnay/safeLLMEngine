@@ -1,4 +1,4 @@
-# safeLLm Multi-Container Zero-Egress (Sıfır Dış Ağ) Yapılandırması
+# safeLLMEngine Multi-Container Zero-Egress (Sıfır Dış Ağ) Yapılandırması
 # Hem llama-engine hem safellm-gateway network_mode: none ile çalışır.
 # İki konteyner yalnızca RAM tabanlı (tmpfs) özel 0600 Unix Domain Socket üzerinden haberleşir.
 #

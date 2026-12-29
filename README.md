@@ -1,6 +1,6 @@
-# safeLLm — Sıfır Dış Ağ (Zero-Egress) GGUF Çıkarım Servisi
+# safeLLMEngine — Sıfır Dış Ağ (Zero-Egress) GGUF Çıkarım Servisi
 
-`safeLLm`, bulut sunucunuza (VM / Bare-Metal / Konteyner) indirdiğiniz **`.gguf`** formatındaki LLM modellerini **hiçbir verinin dışarı çıkamayacağı** çok katmanlı güvenlik mimarisiyle çalıştıran, sıfır üçüncü parti bağımlılıklı (`stdlib`-only) bir Go projesidir.
+`safeLLMEngine`, bulut sunucunuza (VM / Bare-Metal / Konteyner) indirdiğiniz **`.gguf`** formatındaki LLM modellerini **hiçbir verinin dışarı çıkamayacağı** çok katmanlı güvenlik mimarisiyle çalıştıran, sıfır üçüncü parti bağımlılıklı (`stdlib`-only) bir Go projesidir.
 
 ## Çok Katmanlı Gizlilik Mimarisi (Defense-in-Depth)
 

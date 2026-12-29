@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# safeLLm Gateway Image — Statik, sıfır bağımlılıklı, shell'siz (FROM scratch) Zero-Egress API Gateway
+# safeLLMEngine Gateway Image — Statik, sıfır bağımlılıklı, shell'siz (FROM scratch) Zero-Egress API Gateway
 
 FROM golang:1.23-bookworm AS builder
 WORKDIR /src
