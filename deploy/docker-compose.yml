@@ -26,6 +26,7 @@ services:
       ENGINE_SOCKET: "/run/safellm-engine/engine.sock"
       CTX_SIZE: "${CTX_SIZE:-4096}"
       VRAM_MAX_PERCENT: "${VRAM_MAX_PERCENT:-90}"
+      REASONING_MODE: "${REASONING_MODE:-off}"
     volumes:
       - ../models:/models:ro
       - engine_sock:/run/safellm-engine

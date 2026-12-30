@@ -263,6 +263,10 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 			if ent.IsDir() || strings.ToLower(filepath.Ext(ent.Name())) != ".gguf" {
 				continue
 			}
+			// Hide secondary shards (*-00002-of-00002.gguf); llama-server auto-loads them from shard 1.
+			if gguf.IsSecondarySplitShard(ent.Name()) {
+				continue
+			}
 			fullPath := filepath.Join(s.cfg.AllowedDir, ent.Name())
 			info, vErr := gguf.InspectAndVerify(fullPath, gguf.VerifyOptions{
 				AllowedDir:    s.cfg.AllowedDir,
@@ -273,13 +277,13 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 			}
 			displayName := info.Name
 			if displayName == "" {
-				displayName = ent.Name()
+				displayName = gguf.DisplayModelName(ent.Name())
 			}
 			models = append(models, catalogModel{
 				Filename:     ent.Name(),
 				Name:         displayName,
 				Architecture: info.Architecture,
-				SizeBytes:    info.SizeBytes,
+				SizeBytes:    gguf.TotalModelSizeBytes(fullPath, info.SizeBytes),
 				Active:       ent.Name() == activeFilename,
 			})
 		}
@@ -331,7 +335,7 @@ func (s *Server) handleSwitchModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filename := strings.TrimSpace(body.Model)
-	if filename == "" || filepath.Base(filename) != filename || strings.Contains(filename, "..") {
+	if filename == "" || filepath.Base(filename) != filename || strings.Contains(filename, "..") || gguf.IsSecondarySplitShard(filename) {
 		writeJSONError(w, http.StatusBadRequest, "invalid model filename")
 		return
 	}

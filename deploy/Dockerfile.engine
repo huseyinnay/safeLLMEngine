@@ -16,7 +16,9 @@ ARG LLAMA_CPP_REF
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential cmake git ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
-RUN git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/llama.cpp.git . && \
+ARG LLAMA_CPP_CACHE_BUST=20261230
+RUN echo "cache-bust=${LLAMA_CPP_CACHE_BUST}" >/dev/null && \
+    git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/llama.cpp.git . && \
     cmake -B build \
       -DGGML_CUDA=ON \
       -DLLAMA_CURL=OFF \
@@ -30,7 +32,9 @@ ARG LLAMA_CPP_REF
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential cmake git ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
-RUN git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/llama.cpp.git . && \
+ARG LLAMA_CPP_CACHE_BUST=20261230
+RUN echo "cache-bust=${LLAMA_CPP_CACHE_BUST}" >/dev/null && \
+    git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/llama.cpp.git . && \
     cmake -B build \
       -DGGML_CUDA=OFF \
       -DLLAMA_CURL=OFF \

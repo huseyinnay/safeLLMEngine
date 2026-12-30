@@ -39,6 +39,7 @@ type manager struct {
 	ctxSize        int
 	vramMaxPercent int
 	manualNGL      string
+	reasoningMode  string
 	healthClient   *http.Client
 
 	mu          sync.Mutex
@@ -66,6 +67,12 @@ func main() {
 	ctxSize := envInt("CTX_SIZE", 4096)
 	vramMaxPct := envInt("VRAM_MAX_PERCENT", engine.DefaultVRAMMaxPercent)
 	manualNGL := strings.TrimSpace(os.Getenv("GPU_LAYERS"))
+	reasoningMode := strings.ToLower(envOr("REASONING_MODE", "off"))
+	switch reasoningMode {
+	case "on", "off", "auto":
+	default:
+		reasoningMode = "off"
+	}
 
 	dialer := &net.Dialer{Timeout: 2 * time.Second}
 	healthClient := &http.Client{
@@ -84,6 +91,7 @@ func main() {
 		ctxSize:        ctxSize,
 		vramMaxPercent: vramMaxPct,
 		manualNGL:      manualNGL,
+		reasoningMode:  reasoningMode,
 		healthClient:   healthClient,
 		state:          "starting",
 	}
@@ -239,7 +247,8 @@ func (m *manager) startModelSync(ctx context.Context, filename string) error {
 	// Give CUDA driver a brief moment to reclaim freed VRAM pages.
 	time.Sleep(400 * time.Millisecond)
 
-	nglArg, fitArgs, vramMode, summary := m.resolveComputeArgs(info.SizeBytes)
+	totalModelBytes := gguf.TotalModelSizeBytes(info.Path, info.SizeBytes)
+	nglArg, fitArgs, vramMode, summary := m.resolveComputeArgs(totalModelBytes)
 	fmt.Fprintf(os.Stderr, "[llama-engine] model=%s | %s\n", filename, summary)
 
 	_ = os.Remove(m.engineSocket)
@@ -249,6 +258,7 @@ func (m *manager) startModelSync(ctx context.Context, filename string) error {
 		"--host", m.engineSocket,
 		"--ctx-size", strconv.Itoa(m.ctxSize),
 		"--n-gpu-layers", nglArg,
+		"--reasoning", m.reasoningMode,
 	}
 	args = append(args, fitArgs...)
 	args = append(args, "--no-webui", "--log-disable")
