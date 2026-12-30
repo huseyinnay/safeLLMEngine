@@ -13,9 +13,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"safellm/internal/engine"
 	"safellm/internal/gguf"
 	"safellm/internal/netguard"
 )
@@ -27,11 +30,18 @@ type EngineClient interface {
 	IsolationMode() netguard.IsolationMode
 }
 
+// ModelSwitcher is optionally implemented by sidecar engine clients that support hot model switching.
+type ModelSwitcher interface {
+	ControlStatus(ctx context.Context) (*engine.EngineControlStatus, error)
+	SwitchModel(ctx context.Context, filename string) (*engine.EngineControlStatus, error)
+}
+
 // Config configures the local-only, zero-logging privacy API gateway.
 type Config struct {
 	Endpoint       *netguard.EndpointSpec
 	Engine         EngineClient
 	Model          *gguf.ModelInfo
+	AllowedDir     string // Directory scanned for available .gguf models
 	APIToken       string // Optional local bearer token for inter-service authentication
 	MaxRequestSize int64  // Defaults to 4 MiB
 	RequestTimeout time.Duration
@@ -42,6 +52,8 @@ type Server struct {
 	cfg           Config
 	httpSrv       *http.Server
 	listener      net.Listener
+	modelMu       sync.RWMutex
+	activeModel   *gguf.ModelInfo
 	rawPathJSON   []byte // JSON-encoded local model filesystem path to scrub from upstream responses
 	safeModelJSON []byte // JSON-encoded logical model name replacement
 }
@@ -71,14 +83,20 @@ func New(cfg Config) (*Server, error) {
 	}
 	safeModelJSON, _ := json.Marshal(safeName)
 
+	if cfg.AllowedDir == "" {
+		cfg.AllowedDir = filepath.Dir(cfg.Model.Path)
+	}
+
 	s := &Server{
 		cfg:           cfg,
+		activeModel:   cfg.Model,
 		rawPathJSON:   rawPathJSON,
 		safeModelJSON: safeModelJSON,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/health", s.withGuards(http.MethodGet, s.handleHealth))
 	mux.HandleFunc("/v1/models", s.withGuards(http.MethodGet, s.handleModels))
+	mux.HandleFunc("/v1/models/switch", s.withGuards(http.MethodPost, s.handleSwitchModel))
 	mux.HandleFunc("/v1/chat/completions", s.withGuards(http.MethodPost, s.makeProxyHandler("/v1/chat/completions")))
 	mux.HandleFunc("/v1/completions", s.withGuards(http.MethodPost, s.makeProxyHandler("/v1/completions")))
 	mux.HandleFunc("/v1/embeddings", s.withGuards(http.MethodPost, s.makeProxyHandler("/v1/embeddings")))
@@ -206,13 +224,83 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-func (s *Server) handleModels(w http.ResponseWriter, _ *http.Request) {
-	modelID := s.cfg.Model.Name
+func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
+	s.modelMu.RLock()
+	curModel := s.activeModel
+	s.modelMu.RUnlock()
+
+	activeFilename := filepath.Base(curModel.Path)
+	engineState := "ready"
+	targetModel := ""
+	vramMode := ""
+	lastErr := ""
+	canSwitch := false
+
+	if sw, ok := s.cfg.Engine.(ModelSwitcher); ok {
+		canSwitch = true
+		if st, err := sw.ControlStatus(r.Context()); err == nil && st != nil {
+			engineState = st.State
+			if st.ActiveModel != "" {
+				activeFilename = st.ActiveModel
+			}
+			targetModel = st.TargetModel
+			vramMode = st.VRAMMode
+			lastErr = st.Error
+		}
+	}
+
+	type catalogModel struct {
+		Filename     string `json:"filename"`
+		Name         string `json:"name"`
+		Architecture string `json:"architecture,omitempty"`
+		SizeBytes    int64  `json:"size_bytes"`
+		Active       bool   `json:"active"`
+	}
+
+	var models []catalogModel
+	if entries, err := os.ReadDir(s.cfg.AllowedDir); err == nil {
+		for _, ent := range entries {
+			if ent.IsDir() || strings.ToLower(filepath.Ext(ent.Name())) != ".gguf" {
+				continue
+			}
+			fullPath := filepath.Join(s.cfg.AllowedDir, ent.Name())
+			info, vErr := gguf.InspectAndVerify(fullPath, gguf.VerifyOptions{
+				AllowedDir:    s.cfg.AllowedDir,
+				ComputeSHA256: false,
+			})
+			if vErr != nil {
+				continue
+			}
+			displayName := info.Name
+			if displayName == "" {
+				displayName = ent.Name()
+			}
+			models = append(models, catalogModel{
+				Filename:     ent.Name(),
+				Name:         displayName,
+				Architecture: info.Architecture,
+				SizeBytes:    info.SizeBytes,
+				Active:       ent.Name() == activeFilename,
+			})
+		}
+	}
+	sort.Slice(models, func(i, j int) bool {
+		return models[i].SizeBytes < models[j].SizeBytes
+	})
+
+	modelID := curModel.Name
 	if modelID == "" {
-		modelID = filepath.Base(s.cfg.Model.Path)
+		modelID = activeFilename
 	}
 	resp := map[string]any{
-		"object": "list",
+		"object":       "list",
+		"engine_state": engineState,
+		"active_model": activeFilename,
+		"target_model": targetModel,
+		"vram_mode":    vramMode,
+		"error":        lastErr,
+		"can_switch":   canSwitch,
+		"models":       models,
 		"data": []map[string]any{
 			{
 				"id":       modelID,
@@ -223,6 +311,72 @@ func (s *Server) handleModels(w http.ResponseWriter, _ *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (s *Server) handleSwitchModel(w http.ResponseWriter, r *http.Request) {
+	sw, ok := s.cfg.Engine.(ModelSwitcher)
+	if !ok {
+		writeJSONError(w, http.StatusNotImplemented, "model switching requires sidecar engined mode")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	defer r.Body.Close()
+
+	var body struct {
+		Model string `json:"model"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "request body must be valid JSON")
+		return
+	}
+	filename := strings.TrimSpace(body.Model)
+	if filename == "" || filepath.Base(filename) != filename || strings.Contains(filename, "..") {
+		writeJSONError(w, http.StatusBadRequest, "invalid model filename")
+		return
+	}
+
+	fullPath := filepath.Join(s.cfg.AllowedDir, filename)
+	newInfo, err := gguf.InspectAndVerify(fullPath, gguf.VerifyOptions{
+		AllowedDir:    s.cfg.AllowedDir,
+		ComputeSHA256: false,
+	})
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid or unauthorized GGUF model")
+		return
+	}
+
+	st, err := sw.SwitchModel(r.Context(), filename)
+	if err != nil {
+		if strings.Contains(err.Error(), "HTTP 409") {
+			writeJSONError(w, http.StatusConflict, "a model switch is already in progress")
+			return
+		}
+		writeJSONError(w, http.StatusBadGateway, "failed requesting engine model switch")
+		return
+	}
+
+	rawPathJSON, _ := json.Marshal(newInfo.Path)
+	safeName := newInfo.Name
+	if safeName == "" {
+		safeName = filename
+	}
+	safeModelJSON, _ := json.Marshal(safeName)
+
+	s.modelMu.Lock()
+	s.activeModel = newInfo
+	s.rawPathJSON = rawPathJSON
+	s.safeModelJSON = safeModelJSON
+	s.modelMu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"engine_state": st.State,
+		"active_model": st.ActiveModel,
+		"target_model": st.TargetModel,
+		"vram_mode":    st.VRAMMode,
+	})
 }
 
 func (s *Server) makeProxyHandler(upstreamPath string) http.HandlerFunc {
@@ -315,13 +469,18 @@ func (s *Server) makeProxyHandler(upstreamPath string) http.HandlerFunc {
 }
 
 func (s *Server) maskModelPath(data []byte) []byte {
-	if len(s.rawPathJSON) == 0 || len(s.safeModelJSON) == 0 {
+	s.modelMu.RLock()
+	rawPath := s.rawPathJSON
+	safeModel := s.safeModelJSON
+	s.modelMu.RUnlock()
+
+	if len(rawPath) == 0 || len(safeModel) == 0 {
 		return data
 	}
-	if !bytes.Contains(data, s.rawPathJSON) {
+	if !bytes.Contains(data, rawPath) {
 		return data
 	}
-	return bytes.ReplaceAll(data, s.rawPathJSON, s.safeModelJSON)
+	return bytes.ReplaceAll(data, rawPath, safeModel)
 }
 
 func wipeBytes(b []byte) {

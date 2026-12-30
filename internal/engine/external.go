@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,17 +21,29 @@ import (
 // (e.g., Docker Compose network_mode:none or Kubernetes Sidecar Pod) reachable only via AF_UNIX.
 const IsolationSidecarUnix netguard.IsolationMode = "sidecar-unix-socket"
 
+// EngineControlStatus reports the live state of the sidecar engined supervisor.
+type EngineControlStatus struct {
+	State       string `json:"state"` // "starting", "ready", "switching", "error"
+	ActiveModel string `json:"active_model"`
+	TargetModel string `json:"target_model,omitempty"`
+	VRAMMode    string `json:"vram_mode,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
 // ExternalConfig configures connection to an already-isolated sidecar llama-server over AF_UNIX.
 type ExternalConfig struct {
-	SocketPath     string
-	StartupTimeout time.Duration
+	SocketPath        string
+	ControlSocketPath string
+	StartupTimeout    time.Duration
 }
 
 // ExternalClient communicates with a separate llama-engine container strictly over AF_UNIX.
 type ExternalClient struct {
-	socketPath     string
-	startupTimeout time.Duration
-	client         *http.Client
+	socketPath        string
+	controlSocketPath string
+	startupTimeout    time.Duration
+	client            *http.Client
+	controlClient     *http.Client
 }
 
 // NewExternalClient validates the Unix socket path and creates a zero-egress AF_UNIX-only HTTP client.
@@ -60,11 +74,28 @@ func NewExternalClient(cfg ExternalConfig) (*ExternalClient, error) {
 		},
 	}
 
+	ctrlPath := strings.TrimSpace(strings.TrimPrefix(cfg.ControlSocketPath, "unix://"))
+	if ctrlPath == "" {
+		ctrlPath = filepath.Join(filepath.Dir(absPath), "control.sock")
+	}
+	ctrlTransport := &http.Transport{
+		DisableKeepAlives: false,
+		MaxIdleConns:      4,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", ctrlPath)
+		},
+	}
+
 	return &ExternalClient{
-		socketPath:     absPath,
-		startupTimeout: cfg.StartupTimeout,
+		socketPath:        absPath,
+		controlSocketPath: ctrlPath,
+		startupTimeout:    cfg.StartupTimeout,
 		client: &http.Client{
 			Transport: unixTransport,
+		},
+		controlClient: &http.Client{
+			Transport: ctrlTransport,
+			Timeout:   10 * time.Second,
 		},
 	}, nil
 }
@@ -121,6 +152,69 @@ func (e *ExternalClient) Do(req *http.Request) (*http.Response, error) {
 // IsolationMode reports sidecar Unix socket isolation.
 func (e *ExternalClient) IsolationMode() netguard.IsolationMode {
 	return IsolationSidecarUnix
+}
+
+// ControlStatus queries the sidecar engined supervisor over the private control.sock.
+func (e *ExternalClient) ControlStatus(ctx context.Context) (*EngineControlStatus, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://control.internal/internal/status", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := e.controlClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("engine control status returned HTTP %d", resp.StatusCode)
+	}
+	var st EngineControlStatus
+	if err := json.Unmarshal(body, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+// SwitchModel instructs the sidecar engined supervisor to unload the current model and load filename.
+func (e *ExternalClient) SwitchModel(ctx context.Context, filename string) (*EngineControlStatus, error) {
+	payload, err := json.Marshal(map[string]string{"model": filename})
+	if err != nil {
+		return nil, err
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://control.internal/internal/switch", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := e.controlClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("engine switch returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var st EngineControlStatus
+	if err := json.Unmarshal(body, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
 }
 
 // DetectNVIDIACUDA checks whether an NVIDIA CUDA device node (/dev/nvidia0) is present on Linux.

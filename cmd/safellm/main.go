@@ -300,6 +300,7 @@ func runServe(args []string, apiTokenEnv, credsDir string) error {
 		Endpoint:       endpoint,
 		Engine:         engClient,
 		Model:          modelInfo,
+		AllowedDir:     *allowedDir,
 		APIToken:       resolvedToken,
 		MaxRequestSize: (*maxReqMB) * 1024 * 1024,
 	})

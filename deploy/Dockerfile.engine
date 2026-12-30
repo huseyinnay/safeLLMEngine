@@ -40,6 +40,15 @@ RUN git clone --depth 1 --branch "${LLAMA_CPP_REF}" https://github.com/ggml-org/
 
 FROM builder-${COMPUTE_BACKEND} AS builder
 
+# ==================== 1C. ENGINED HOT-SWAP SUPERVISOR BUILDER ====================
+FROM golang:1.23-bookworm AS builder-engined
+WORKDIR /src
+COPY go.mod ./
+COPY cmd/engined/ ./cmd/engined/
+COPY internal/ ./internal/
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+    go build -trimpath -ldflags="-s -w" -o /out/engined ./cmd/engined
+
 # ==================== 2A. NVIDIA CUDA RUNTIME ====================
 FROM nvidia/cuda:12.6.3-runtime-ubuntu24.04 AS runtime-cuda
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && \
@@ -57,10 +66,11 @@ RUN mkdir -p /models /run/safellm-engine && \
     chmod 0700 /run/safellm-engine
 
 COPY --from=builder /build/build/bin/llama-server /usr/local/bin/llama-server
+COPY --from=builder-engined /out/engined /usr/local/bin/engined
 COPY deploy/engine-entrypoint.sh /usr/local/bin/engine-entrypoint.sh
-RUN chmod 0755 /usr/local/bin/llama-server /usr/local/bin/engine-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/llama-server /usr/local/bin/engined /usr/local/bin/engine-entrypoint.sh
 
 USER 65532:65532
 WORKDIR /run/safellm-engine
 
-ENTRYPOINT ["/usr/local/bin/engine-entrypoint.sh"]
+ENTRYPOINT ["/usr/local/bin/engined"]
